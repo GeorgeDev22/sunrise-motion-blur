@@ -13,7 +13,9 @@ const SHUTTER_SECONDS: f32 = 1.0 / 120.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub enabled: bool,
-    /// 1.0 is the default shutter; 0 turns the blur off, 2.0 doubles it.
+    /// 1.0 is the default shutter; 0 turns the blur off, 2.0 doubles it, up to 5.0. A fast screen
+    /// shows each frame so briefly that the same streak reads fainter than at 60 Hz: the higher
+    /// strengths are there to make up for it.
     pub strength: f32,
 }
 
@@ -40,9 +42,11 @@ impl Settings {
         SHUTTER_SECONDS / frame_seconds * self.strength
     }
 
-    /// The longest blur radius (half a streak) in pixels, on a screen `height` pixels tall.
+    /// The longest blur radius (half a streak) in pixels, on a screen `height` pixels tall. A
+    /// stronger blur may reach further, or turning up the strength would only lengthen the slow
+    /// streaks; the tile size still bounds it.
     pub fn max_radius(&self, height: u32) -> f32 {
-        0.5 * MAX_LENGTH * height as f32
+        0.5 * MAX_LENGTH * height as f32 * self.strength.max(1.0)
     }
 }
 
@@ -67,5 +71,20 @@ mod tests {
             ..Settings::default()
         };
         assert!(!settings.active());
+    }
+
+    #[test]
+    fn a_stronger_blur_may_reach_further() {
+        let normal = Settings::default();
+        let strong = Settings {
+            strength: 5.0,
+            ..Settings::default()
+        };
+        assert_eq!(strong.max_radius(1440), normal.max_radius(1440) * 5.0);
+        let weak = Settings {
+            strength: 0.5,
+            ..Settings::default()
+        };
+        assert_eq!(weak.max_radius(1440), normal.max_radius(1440));
     }
 }

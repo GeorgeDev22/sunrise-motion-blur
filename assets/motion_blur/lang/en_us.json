@@ -1,5 +1,5 @@
 {
   "motion_blur.setting.enabled": "Motion Blur",
   "motion_blur.setting.strength": "Strength",
-  "motion_blur.setting.strength.tooltip": "How strong the blur is."
+  "motion_blur.setting.strength.tooltip": "How strong the blur is. On a high refresh rate screen, turn it up for the look of 60 Hz."
 }

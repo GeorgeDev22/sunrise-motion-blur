@@ -17,7 +17,7 @@ A native [Sunrise](https://github.com/sunrise-org/sunrise) mod that adds smooth,
 | Setting | Default | |
 |---|---|---|
 | Motion Blur | On | Off turns the mod off completely. |
-| Strength | 100 | How strong the blur is, from 0 to 200. |
+| Strength | 100 | How strong the blur is, from 0 to 500. On a 144 Hz or faster screen the same blur looks fainter than at 60 Hz: turn it up there. |
 
 ## How it works
 
