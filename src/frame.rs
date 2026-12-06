@@ -10,7 +10,8 @@
 
 use crate::settings;
 use motion_blur_core::{
-    BlurParams, CameraHistory, FrameClock, Mat4, MeshHistory, MotionVertex, SAMPLES,
+    BlurParams, CameraHistory, CameraVelocity, ChangeClock, FrameClock, Mat4, MeshHistory,
+    MotionVertex, Reprojection, SAMPLES,
 };
 use std::any::Any;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -80,6 +81,8 @@ struct Pending {
 #[derive(Default)]
 struct Frames {
     clock: FrameClock,
+    changes: ChangeClock,
+    velocity: CameraVelocity,
     camera: CameraHistory,
     meshes: MeshHistory,
     objects: Vec<MotionVertex>,
@@ -91,6 +94,8 @@ struct Frames {
 impl Frames {
     fn reset(&mut self) {
         self.clock.reset();
+        self.changes.reset();
+        self.velocity.reset();
         self.camera.reset();
         self.meshes.reset();
         self.pending = None;
@@ -116,27 +121,54 @@ pub fn world_drawn(world: World<'_>) {
     }
     frames.pending = None;
 
-    let frame_seconds = frames.clock.tick(Instant::now());
+    let now = Instant::now();
+    let frame_seconds = frames.clock.tick(now);
     let view_proj = Mat4(world.view_proj);
-    let reprojection = frames.camera.advance(view_proj, world.camera);
+    let step = frames.camera.advance(view_proj, world.camera);
+    if step.is_none() {
+        frames.changes.reset();
+        frames.velocity.reset();
+    }
 
     let objects_moved = frames.meshes.update(
         world.motion,
         world.entities,
         world.entity_position,
-        reprojection.map(|r| r.camera_motion),
+        step.map(|s| s.frame_motion),
         &mut frames.objects,
     );
 
-    let (Some(frame_seconds), Some(reprojection)) = (frame_seconds, reprojection) else {
+    let (Some(frame_seconds), Some(step)) = (frame_seconds, step) else {
         return;
     };
+    // The camera's blur follows its velocity, smoothed over time: each change feeds it, and
+    // every frame is blurred by how far the camera goes in that frame's time at that velocity.
+    // So the streak is the same, and steady, whether every frame sees new mouse input (60 fps)
+    // or the input arrives in lumps every few frames (an uncapped frame rate). Once the camera
+    // has plainly stopped, only mobs that moved are blurred.
+    let camera_seconds = if step.changed {
+        let seconds = frames.changes.changed(now);
+        if let Some(seconds) = seconds {
+            frames
+                .velocity
+                .changed(&view_proj, &step.reprojection, now, seconds);
+        }
+        seconds
+    } else {
+        frames.changes.holding(now)
+    };
+    if camera_seconds.is_none() {
+        frames.velocity.reset();
+    }
+    let reprojection = match frames.velocity.reprojection(&view_proj, frame_seconds) {
+        Some(reprojection) => reprojection,
+        None if objects_moved => Reprojection::still(view_proj),
+        None => return,
+    };
+    let exposure_seconds = frame_seconds;
     let Some(inverse) = view_proj.inverse() else {
         return;
     };
-    if !objects_moved && reprojection.is_still(&view_proj) {
-        return;
-    }
 
     let height = world.size[1];
     let tile_size = (settings.max_radius(height).ceil() as u32).clamp(MIN_TILE, MAX_TILE);
@@ -156,7 +188,7 @@ pub fn world_drawn(world: World<'_>) {
             inv_view_proj_row3: inverse.row(3),
             size: world.size.map(|n| n as f32),
             depth_size: world.depth_size.map(|n| n as f32),
-            exposure: settings.exposure(frame_seconds),
+            exposure: settings.exposure(exposure_seconds),
             max_radius: settings.max_radius(height).min(tile_size as f32),
             tile_size,
             samples: SAMPLES,
