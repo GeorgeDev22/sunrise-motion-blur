@@ -9,6 +9,7 @@ mod history;
 mod mat4;
 mod settings;
 mod shader;
+mod velocity;
 
 pub use camera::{CameraHistory, Reprojection, Step};
 pub use clock::{ChangeClock, FrameClock};
@@ -17,3 +18,4 @@ pub use history::MeshHistory;
 pub use mat4::Mat4;
 pub use settings::{SAMPLES, Settings};
 pub use shader::SHADER;
+pub use velocity::CameraVelocity;

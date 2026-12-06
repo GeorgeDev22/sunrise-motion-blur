@@ -10,8 +10,8 @@
 
 use crate::settings;
 use motion_blur_core::{
-    BlurParams, CameraHistory, ChangeClock, FrameClock, Mat4, MeshHistory, MotionVertex,
-    Reprojection, SAMPLES,
+    BlurParams, CameraHistory, CameraVelocity, ChangeClock, FrameClock, Mat4, MeshHistory,
+    MotionVertex, Reprojection, SAMPLES,
 };
 use std::any::Any;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -82,6 +82,7 @@ struct Pending {
 struct Frames {
     clock: FrameClock,
     changes: ChangeClock,
+    velocity: CameraVelocity,
     camera: CameraHistory,
     meshes: MeshHistory,
     objects: Vec<MotionVertex>,
@@ -94,6 +95,7 @@ impl Frames {
     fn reset(&mut self) {
         self.clock.reset();
         self.changes.reset();
+        self.velocity.reset();
         self.camera.reset();
         self.meshes.reset();
         self.pending = None;
@@ -125,6 +127,7 @@ pub fn world_drawn(world: World<'_>) {
     let step = frames.camera.advance(view_proj, world.camera);
     if step.is_none() {
         frames.changes.reset();
+        frames.velocity.reset();
     }
 
     let objects_moved = frames.meshes.update(
@@ -138,20 +141,31 @@ pub fn world_drawn(world: World<'_>) {
     let (Some(frame_seconds), Some(step)) = (frame_seconds, step) else {
         return;
     };
-    // The camera's blur covers its motion since it last changed, over the time that took: the
-    // same streak whether every frame sees new mouse input (60 fps) or only every few do (an
-    // uncapped frame rate). A frame in between redraws the last change's blur until the camera
-    // has plainly stopped; after that only mobs that moved are blurred.
+    // The camera's blur follows its velocity, smoothed over time: each change feeds it, and
+    // every frame is blurred by how far the camera goes in that frame's time at that velocity.
+    // So the streak is the same, and steady, whether every frame sees new mouse input (60 fps)
+    // or the input arrives in lumps every few frames (an uncapped frame rate). Once the camera
+    // has plainly stopped, only mobs that moved are blurred.
     let camera_seconds = if step.changed {
-        frames.changes.changed(now)
+        let seconds = frames.changes.changed(now);
+        if let Some(seconds) = seconds {
+            frames
+                .velocity
+                .changed(&view_proj, &step.reprojection, now, seconds);
+        }
+        seconds
     } else {
         frames.changes.holding(now)
     };
-    let (reprojection, exposure_seconds) = match camera_seconds {
-        Some(seconds) => (step.reprojection, seconds),
-        None if objects_moved => (Reprojection::still(view_proj), frame_seconds),
+    if camera_seconds.is_none() {
+        frames.velocity.reset();
+    }
+    let reprojection = match frames.velocity.reprojection(&view_proj, frame_seconds) {
+        Some(reprojection) => reprojection,
+        None if objects_moved => Reprojection::still(view_proj),
         None => return,
     };
+    let exposure_seconds = frame_seconds;
     let Some(inverse) = view_proj.inverse() else {
         return;
     };
