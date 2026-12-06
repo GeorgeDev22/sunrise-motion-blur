@@ -10,8 +10,8 @@ mod mat4;
 mod settings;
 mod shader;
 
-pub use camera::{CameraHistory, Reprojection};
-pub use clock::FrameClock;
+pub use camera::{CameraHistory, Reprojection, Step};
+pub use clock::{ChangeClock, FrameClock};
 pub use gpu::{BlurParams, MotionVertex};
 pub use history::MeshHistory;
 pub use mat4::Mat4;

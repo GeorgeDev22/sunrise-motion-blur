@@ -15,34 +15,80 @@ pub struct Reprojection {
 }
 
 impl Reprojection {
+    /// The camera standing still at `view_proj`: every point is where it was.
+    pub fn still(view_proj: Mat4) -> Self {
+        Self {
+            previous_view_proj: view_proj,
+            camera_motion: [0.0; 3],
+        }
+    }
+
     /// Whether the camera neither moved nor turned.
     pub fn is_still(&self, view_proj: &Mat4) -> bool {
         self.camera_motion == [0.0; 3] && self.previous_view_proj == *view_proj
     }
 }
 
-/// Last frame's camera.
+/// One frame's camera, against the ones before it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Step {
+    /// How to reach the camera before its last change. On a frame where it changed, that is
+    /// last frame; on one where it didn't, it is the same as on the frame that changed it.
+    pub reprojection: Reprojection,
+    /// How far the camera moved since last frame, in blocks: zero when it didn't change.
+    pub frame_motion: [f32; 3],
+    /// Whether the camera moved or turned since last frame.
+    pub changed: bool,
+}
+
+/// The camera over the last frames.
+///
+/// A game drawing faster than the mouse reports draws runs of frames with the very same camera,
+/// and then one that has caught up with all the turning since. So the history keeps the last
+/// change, not only the last frame: a frame with nothing new reprojects to where the camera
+/// came from, as the frame that changed it did.
 #[derive(Debug, Default)]
 pub struct CameraHistory {
-    previous: Option<(Mat4, [f64; 3])>,
+    last: Option<(Mat4, [f64; 3])>,
+    change: Option<Reprojection>,
 }
 
 impl CameraHistory {
     /// This frame's camera: `view_proj` (camera-relative, without jitter) at `position` in the
-    /// world. Returns how to reach last frame, or `None` when there is no usable last frame.
-    pub fn advance(&mut self, view_proj: Mat4, position: [f64; 3]) -> Option<Reprojection> {
-        let (previous_view_proj, previous_position) =
-            self.previous.replace((view_proj, position))?;
-        let motion = [0, 1, 2].map(|i| position[i] - previous_position[i]);
+    /// world. Returns how it relates to the frames before, or `None` when there is no usable
+    /// last frame (the first one, or after a teleport).
+    pub fn advance(&mut self, view_proj: Mat4, position: [f64; 3]) -> Option<Step> {
+        let Some((last_view_proj, last_position)) = self.last.replace((view_proj, position)) else {
+            self.change = None;
+            return None;
+        };
+        if last_view_proj == view_proj && last_position == position {
+            return Some(Step {
+                reprojection: self.change.unwrap_or(Reprojection::still(view_proj)),
+                frame_motion: [0.0; 3],
+                changed: false,
+            });
+        }
+        let motion = [0, 1, 2].map(|i| position[i] - last_position[i]);
         let distance = motion.iter().map(|d| d * d).sum::<f64>().sqrt();
-        (distance <= TELEPORT_BLOCKS).then(|| Reprojection {
-            previous_view_proj,
+        if distance > TELEPORT_BLOCKS {
+            self.change = None;
+            return None;
+        }
+        let reprojection = Reprojection {
+            previous_view_proj: last_view_proj,
             camera_motion: motion.map(|d| d as f32),
+        };
+        self.change = Some(reprojection);
+        Some(Step {
+            reprojection,
+            frame_motion: reprojection.camera_motion,
+            changed: true,
         })
     }
 
     pub fn reset(&mut self) {
-        self.previous = None;
+        *self = Self::default();
     }
 }
 
@@ -57,7 +103,9 @@ mod tests {
         let step = history
             .advance(Mat4::IDENTITY, [100.5, 64.0, -21.0])
             .unwrap();
-        assert_eq!(step.camera_motion, [0.5, 0.0, -1.0]);
+        assert!(step.changed);
+        assert_eq!(step.reprojection.camera_motion, [0.5, 0.0, -1.0]);
+        assert_eq!(step.frame_motion, [0.5, 0.0, -1.0]);
     }
 
     #[test]
@@ -67,7 +115,7 @@ mod tests {
         let step = history
             .advance(Mat4::IDENTITY, [29_999_000.001, 64.0, 0.0])
             .unwrap();
-        assert!((step.camera_motion[0] - 0.001).abs() < 1e-6);
+        assert!((step.reprojection.camera_motion[0] - 0.001).abs() < 1e-6);
     }
 
     #[test]
@@ -87,6 +135,29 @@ mod tests {
         let mut history = CameraHistory::default();
         history.advance(Mat4::IDENTITY, [1.0, 2.0, 3.0]);
         let step = history.advance(Mat4::IDENTITY, [1.0, 2.0, 3.0]).unwrap();
-        assert!(step.is_still(&Mat4::IDENTITY));
+        assert!(!step.changed);
+        assert!(step.reprojection.is_still(&Mat4::IDENTITY));
+    }
+
+    #[test]
+    fn a_frame_with_nothing_new_keeps_the_last_change() {
+        // Drawing faster than the mouse reports: the camera turns, then two frames see the
+        // same camera, then it turns again from there.
+        let turned = Mat4([2.0; 16]);
+        let again = Mat4([3.0; 16]);
+        let mut history = CameraHistory::default();
+        history.advance(Mat4::IDENTITY, [0.0; 3]);
+        let change = history.advance(turned, [0.0; 3]).unwrap();
+        assert!(change.changed);
+        assert_eq!(change.reprojection.previous_view_proj, Mat4::IDENTITY);
+        for _ in 0..2 {
+            let same = history.advance(turned, [0.0; 3]).unwrap();
+            assert!(!same.changed);
+            assert_eq!(same.reprojection, change.reprojection);
+            assert_eq!(same.frame_motion, [0.0; 3]);
+        }
+        let next = history.advance(again, [0.0; 3]).unwrap();
+        assert!(next.changed);
+        assert_eq!(next.reprojection.previous_view_proj, turned);
     }
 }
