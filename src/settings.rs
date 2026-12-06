@@ -24,7 +24,7 @@ pub fn register(registrar: &mut dyn Registrar) {
             STRENGTH,
             "motion_blur.setting.strength",
             0.0,
-            500.0,
+            200.0,
             5.0,
             100.0,
         )
